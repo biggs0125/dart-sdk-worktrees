@@ -123,7 +123,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
     if [[ "$cur" == -* ]]; then
       # shellcheck disable=SC2207
       COMPREPLY=($(compgen -W \
-        "-b --build -c --code -d --delete -e --existing -f --force -h --help -l --list --seed-out --no-seed-out --seed-from" \
+        "-b --build -c --code -d --delete -e --existing -f --force -h --help -l --list -n --dry-run --seed-out --no-seed-out --seed-from" \
         -- "$cur"))
       return
     fi
@@ -140,7 +140,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
     (( positional == 0 )) || return 0
     local candidates
     candidates="$(_dw_worktree_names)"
-    $main_ok && candidates="$candidates main"
+    $main_ok && candidates="$candidates main gc"
     # shellcheck disable=SC2207
     COMPREPLY=($(compgen -W "$candidates" -- "$cur"))
   }
@@ -177,7 +177,7 @@ elif [ -n "${ZSH_VERSION:-}" ]; then
     local line
     opts=(
       -b --build -c --code -d --delete -e --existing -f --force
-      -h --help -l --list --seed-out --no-seed-out --seed-from
+      -h --help -l --list -n --dry-run --seed-out --no-seed-out --seed-from
     )
     if (( CURRENT > 2 )) && [[ "${words[CURRENT-1]}" == "--seed-from" ]]; then
       names=()
@@ -212,7 +212,7 @@ EOF
     done <<EOF
 $(_dw_worktree_names)
 EOF
-    (( main_ok )) && names+=(main)
+    (( main_ok )) && names+=(main gc)
     compadd -- "${names[@]}"
   }
 

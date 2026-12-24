@@ -12,7 +12,7 @@ bash -n install.sh uninstall.sh test/run.sh lib/common.sh bin/nw bin/ds shell/in
 if command -v zsh >/dev/null 2>&1; then
   zsh -n shell/init.sh
 fi
-python3 -m py_compile lib/seed_out.py vscode/scripts/package_and_install.py
+python3 -m py_compile lib/seed_out.py lib/gc_out.py vscode/scripts/package_and_install.py
 node --check vscode/src/worktreeCore.js
 node --check vscode/src/cliSync.js
 node --check vscode/src/extension.js
@@ -26,6 +26,7 @@ trap 'rm -rf "$TMP_HOME"' EXIT
 export HOME="$TMP_HOME"
 export XDG_CONFIG_HOME="$TMP_HOME/.config"
 export XDG_STATE_HOME="$TMP_HOME/.local/state"
+export DART_MIN_FREE_GB=0
 
 SDK_DIR="$TMP_HOME/dart-sdk/sdk"
 mkdir -p "$SDK_DIR/tools" "$SDK_DIR/third_party/mock_dep" \
@@ -127,6 +128,59 @@ bash -c '
   nw -e --seed-from feat-one feat-unseeded >/dev/null
   test -x "$PWD/$DART_SDK_SUBPATH/bin/dart"
   nw -d feat-unseeded >/dev/null
+
+  # `! cmd` does not trip `set -e`, so check expected failures explicitly.
+  refute() {
+    if "$@"; then
+      echo "Expected failure: $*" >&2
+      exit 1
+    fi
+  }
+
+  # Low disk space: skip automatic seeding, but honor an explicit --seed-out.
+  low_out="$(DART_MIN_FREE_GB=999999999 command nw -f feat-low)"
+  grep -F "Not seeding" <<< "$low_out" >/dev/null
+  grep -F "run '"'nw gc'"'" <<< "$low_out" >/dev/null
+  refute test -e "$DART_WORKTREES_DIR/feat-low/$CFG_REL/build.ninja"
+  DART_MIN_FREE_GB=999999999 command nw -e --seed-out feat-low >/dev/null
+  test -f "$DART_WORKTREES_DIR/feat-low/$CFG_REL/build.ninja"
+
+  # nw gc: only removes build output, and only from idle worktrees.
+  low="$DART_WORKTREES_DIR/feat-low"
+  age_worktree() {
+    find "$low/$DART_OUT_DIR_NAME" "$(git -C "$low" rev-parse \
+      --absolute-git-dir)" -exec touch -h -t 202001010000 {} +
+  }
+  nw main >/dev/null
+  nw gc | grep -F "feat-low: kept (idle 0d)" >/dev/null
+  age_worktree
+  echo "wip" > "$low/wip.txt"
+  nw gc | grep -F "feat-low: kept (idle 0d)" >/dev/null
+  touch -t 202001010000 "$low/wip.txt"
+  touch -a "$low/$DART_SDK_SUBPATH/bin/dart"
+  nw gc | grep -F "feat-low: kept (idle 0d)" >/dev/null
+  age_worktree
+  (cd "$low" && command nw gc) | grep -F "feat-low: kept (in use" >/dev/null
+  ds feat-low >/dev/null 2>&1
+  nw gc | grep -F "feat-low: kept (in use" >/dev/null
+  ds main >/dev/null 2>&1
+  nw gc -n | grep -F "feat-low: would remove" >/dev/null
+  test -f "$low/$CFG_REL/build.ninja"
+  gc_out="$(nw gc)"
+  grep -F "feat-low: removed" <<< "$gc_out" >/dev/null
+  grep -F "feat-one: kept" <<< "$gc_out" >/dev/null
+  test -d "$low/$DART_OUT_DIR_NAME"
+  test -z "$(ls -A "$low/$DART_OUT_DIR_NAME")"
+  test -f "$low/wip.txt"
+  test -f "$DART_WORKTREES_DIR/feat-one/$CFG_REL/build.ninja"
+  test -f "$DART_MAIN_CHECKOUT/$CFG_REL/build.ninja"
+  refute test -e "$DART_WORKTREES_DIR/.nw-gc-trash"
+  nw -e feat-low >/dev/null
+  test -x "$low/$DART_SDK_SUBPATH/bin/dart"
+  refute nw gc bogus 2>/dev/null
+  refute nw -n feat-low 2>/dev/null
+  refute nw -e gc 2>/dev/null
+  nw -d -f feat-low >/dev/null
 
   nw feat-one >/dev/null
   nw -l | grep "\* feat-one" >/dev/null

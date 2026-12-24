@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# nw - "new worktree": switch to, create, list or delete a Dart SDK worktree.
+# nw - "new worktree": switch to, create, list, delete or clean up Dart SDK
+# worktrees.
 #
 # Creating makes $DART_WORKTREES_DIR/<name> from the main checkout, symlinks
 # the gclient-managed dependencies (third_party, buildtools, etc.) from the
@@ -14,6 +15,7 @@
 #   nw -d|--delete [-f|--force] [name]
 #   nw -c|--code
 #   nw -l|--list
+#   nw gc [-n|--dry-run] [days]
 #   nw main
 #
 #   <name>         Worktree directory and branch name. If the worktree exists,
@@ -34,7 +36,8 @@
 #                  follows interactive `nw` switches automatically.
 #   --seed-out     Seed (or re-seed, with -e) <out>/<config> from a built
 #                  checkout. Enabled automatically on new worktrees unless
-#                  DART_SEED_OUT=0 or --no-seed-out is set.
+#                  DART_SEED_OUT=0 or --no-seed-out is set, or less than
+#                  DART_MIN_FREE_GB (default: 30) of disk space is free.
 #   --no-seed-out  Skip seeding <out>/<config>; start with an empty build dir.
 #   --seed-from <checkout>
 #                  Checkout ('main', worktree name, or path) to seed
@@ -45,6 +48,12 @@
 #                  given.
 #                  The `nw` shell function then cds out of a deleted dir.
 #   -l|--list      List main and the available worktrees (and any Gerrit CLs).
+#   gc             Remove <out> from worktrees idle for [days] days (default:
+#                  7), keeping their sources and branches. Idle means no
+#                  commits, builds, uncommitted edits or runs of its `dart`.
+#                  Skips the `ds` checkout and the one containing the current
+#                  directory. -n only prints what would be removed. Reserved,
+#                  so no worktree can be named 'gc'.
 
 set -euo pipefail
 
@@ -68,6 +77,9 @@ MAIN_NAME="main"  # `nw main` switches to $MAIN_CHECKOUT.
 WORKTREES_DIR="$DART_WORKTREES_DIR"
 DART_LINK_PATH="$DART_LINK"
 SEED_SCRIPT="$REPO_ROOT/lib/seed_out.py"
+GC_NAME="gc"  # `nw gc` removes build output from idle worktrees.
+GC_SCRIPT="$REPO_ROOT/lib/gc_out.py"
+GC_DEFAULT_DAYS=7
 VSCODE_SYNC="$REPO_ROOT/vscode/src/cliSync.js"
 
 # Git-ignored paths in the main checkout that must NOT be shared: build
@@ -98,6 +110,7 @@ check_name() {
   local name="$1"
   [[ "$name" == "$MAIN_NAME" ]] &&
     die "'$MAIN_NAME' is reserved by nw and ds for $MAIN_CHECKOUT"
+  [[ "$name" == "$GC_NAME" ]] && die "'$GC_NAME' is reserved for 'nw gc'"
   [[ "$name" == */* || "$name" == .* ]] && die "invalid worktree name '$name'"
   return 0
 }
@@ -223,6 +236,17 @@ resolve_seed_source() {
   return 0
 }
 
+free_disk_gb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+
+is_low_on_disk() { (( $(free_disk_gb "$1") < DART_MIN_FREE_GB )); }
+
+warn_if_low_on_disk() {
+  local dest="$1"
+  is_low_on_disk "$dest" || return 0
+  log "Low disk space ($(free_disk_gb "$dest") GB free); run 'nw gc' to" \
+    "remove $DART_OUT_DIR_NAME/ from idle worktrees"
+}
+
 seed_build_dir() {
   local dest="$1" seed_mode="$2" seed_from="$3"
   [[ "$seed_mode" == "never" ]] && return 0
@@ -232,6 +256,12 @@ seed_build_dir() {
   fi
   resolve_seed_source "$dest" "$seed_mode" "$seed_from"
   [[ -n "$SEED_SOURCE" ]] || return 0
+  if [[ "$seed_mode" == "auto" ]] && is_low_on_disk "$dest"; then
+    log "Not seeding $DART_OUT_DIR_NAME/$DART_CONFIG_NAME: less than" \
+      "$DART_MIN_FREE_GB GB free (seed anyway with: nw -e --seed-out" \
+      "$(basename "$dest"))"
+    return 0
+  fi
   log "Seeding $DART_OUT_DIR_NAME/$DART_CONFIG_NAME from $SEED_SOURCE"
   local seed_args=(
     --src "$SEED_SOURCE"
@@ -287,6 +317,7 @@ setup_worktree() {
   seed_build_dir "$dest" "$seed_mode" "$seed_from"
   if $build; then build_sdk "$dest"; fi
   print_next_steps "$name" "$dest" "$build"
+  warn_if_low_on_disk "$dest"
 }
 
 # ---------------------------------------------------------------------------
@@ -514,6 +545,28 @@ delete_worktree() {
 }
 
 # ---------------------------------------------------------------------------
+# Cleaning up build output
+# ---------------------------------------------------------------------------
+
+gc_build_dirs() {
+  local days="$1" dry_run="$2" active_dart
+  [[ "$days" =~ ^[0-9]+$ ]] || die "invalid number of days '$days'"
+  [[ -d "$WORKTREES_DIR" ]] || die "no worktrees in $WORKTREES_DIR"
+  local gc_args=(
+    --worktrees-dir "$WORKTREES_DIR"
+    --out-dir-name "$DART_OUT_DIR_NAME"
+    --days "$days"
+  )
+  for active_dart in "$DART_LINK_PATH" "${DS_LOCAL_CHECKOUT:-}"; do
+    [[ -n "$active_dart" ]] && gc_args+=(--keep "$active_dart")
+  done
+  detect_cwd_checkout && gc_args+=(--keep "$CWD_CHECKOUT_ROOT")
+  $dry_run && gc_args+=(--dry-run)
+  log "Cleaning $DART_OUT_DIR_NAME/ in worktrees idle for $days+ days"
+  python3 "$GC_SCRIPT" "${gc_args[@]}"
+}
+
+# ---------------------------------------------------------------------------
 # Listing worktrees
 # ---------------------------------------------------------------------------
 
@@ -669,6 +722,7 @@ list_worktrees() {
 
 main() {
   local build=false existing=false delete=false list=false code=false
+  local dry_run=false
   local force=false seed_mode="auto" seed_from="" seed_opt="" args=()
   if [[ "${DART_SEED_OUT:-1}" == "0" || "${DART_SEED_OUT:-1}" == "false" ]]; then
     seed_mode="never"
@@ -681,6 +735,7 @@ main() {
       -l|--list)        list=true; shift ;;
       -c|--code)        code=true; shift ;;
       -f|--force)       force=true; shift ;;
+      -n|--dry-run)     dry_run=true; shift ;;
       --seed-out)       seed_mode="force"; seed_opt="--seed-out"; shift ;;
       --no-seed-out)
         seed_mode="never"
@@ -709,6 +764,15 @@ main() {
   done
 
   check_main_checkout
+
+  if [[ "${args[0]:-}" == "$GC_NAME" ]] && ! $delete && ! $existing; then
+    { $build || $list || $code || $force || [[ -n "$seed_opt" ]]; } &&
+      die "'$GC_NAME' can only be combined with -n"
+    (( ${#args[@]} <= 2 )) || { usage; exit 1; }
+    gc_build_dirs "${args[1]:-$GC_DEFAULT_DAYS}" "$dry_run"
+    return
+  fi
+  $dry_run && die "-n can only be used with '$GC_NAME'"
 
   if $list; then
     { $build || $existing || $delete || $code || $force || [[ -n "$seed_opt" ]]; } &&

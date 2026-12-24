@@ -15,6 +15,7 @@ load_dart_worktrees_config() {
   local env_ws="${DART_VSCODE_WORKSPACE:-}"
   local env_code="${DART_CODE_CMD:-}"
   local env_seed="${DART_SEED_OUT:-}"
+  local env_min_free="${DART_MIN_FREE_GB:-}"
 
   if [[ -f "$cfg_file" ]]; then
     # shellcheck disable=SC1090
@@ -31,6 +32,7 @@ load_dart_worktrees_config() {
   [[ -n "$env_ws" ]] && DART_VSCODE_WORKSPACE="$env_ws"
   [[ -n "$env_code" ]] && DART_CODE_CMD="$env_code"
   [[ -n "$env_seed" ]] && DART_SEED_OUT="$env_seed"
+  [[ -n "$env_min_free" ]] && DART_MIN_FREE_GB="$env_min_free"
 
   : "${DART_MAIN_CHECKOUT:=$HOME/dart-sdk/sdk}"
   : "${DART_WORKTREES_DIR:=$HOME/dart-sdk-worktrees}"
@@ -38,6 +40,7 @@ load_dart_worktrees_config() {
   : "${DART_BUILD_MODE:=release}"
   : "${DART_CODE_CMD:=code}"
   : "${DART_SEED_OUT:=1}"
+  : "${DART_MIN_FREE_GB:=30}"
 
   if [[ -z "${DART_BUILD_ARCH:-}" ]]; then
     case "$(uname -m)" in
@@ -76,7 +79,7 @@ load_dart_worktrees_config() {
 
   export DART_MAIN_CHECKOUT DART_WORKTREES_DIR DART_LINK DART_BUILD_MODE \
     DART_BUILD_ARCH DART_OUT_DIR_NAME DART_CONFIG_NAME DART_SDK_SUBPATH \
-    DART_VSCODE_WORKSPACE DART_CODE_CMD DART_SEED_OUT
+    DART_VSCODE_WORKSPACE DART_CODE_CMD DART_SEED_OUT DART_MIN_FREE_GB
 }
 
 load_dart_worktrees_config

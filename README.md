@@ -53,12 +53,16 @@ nw main                        # Switch back to your main SDK checkout
 nw -l                          # List `main` and all worktrees (`*` marks current cwd, plus Gerrit CLs)
 nw -d                          # Delete the current worktree + its branch (refuses if dirty unless -f)
 nw -d my-feature               # Delete a named worktree + its branch
+nw gc                          # Remove <out> from worktrees idle for 7+ days (keeps sources + branch)
+nw gc -n 3                     # Show what would be removed with a 3-day cutoff
 nw -e existing-wt              # Re-link gclient deps, re-run hooks & seed <out>/<config> if unbuilt
 nw -e --seed-out existing-wt   # Re-seed <out>/<config> from main, replacing existing build dir
 nw -e --seed-from other-wt wt  # Seed <out>/<config> from another built worktree
 ```
 
 > **How `out/` seeding works:** When `<main>/<out>/<config>/build.ninja` exists (or your active `ds` checkout is built), `nw` seeds only live build artifacts tracked by Siso's `.siso_fs_state` (plus GN/Ninja/depfile metadata), rewrites checkout paths inside `.siso_fs_state` via `siso fs export`/`import`, and aligns unchanged source/hook/symlink timestamps. Clean worktrees have a working `<out>/<config>/dart-sdk/bin/dart` immediately and 0-step `tools/build.py` runs (~1–2s), while modified files trigger fast incremental builds. Uses CoW reflinks automatically on macOS (APFS `clonefile`) and Linux Btrfs/XFS (`FICLONE`), with parallel copies on `ext4`.
+
+> **Disk space:** On filesystems without reflinks (e.g. `ext4`) each seeded `<out>/<config>` is a full copy, typically 7-9 GB. `nw gc` removes `<out>` from worktrees with no recent commits, builds, uncommitted edits or runs of their `dart` binary. It skips the active `ds` checkout and the worktree you're in. Use `nw -e <name>` to seed a cleaned worktree again. When less than `DART_MIN_FREE_GB` is free, `nw` skips seeding new worktrees and suggests running `nw gc`.
 
 > **Note on `DEPS` updates:** Because `third_party/*` and `buildtools/*` are symlinked from your main checkout, run `gclient sync` in your main checkout whenever `DEPS` changes.
 
@@ -115,6 +119,7 @@ nw -c
 | `DART_BUILD_ARCH` | Auto (`arm64` or `x64`) | Default target architecture. |
 | `DART_OUT_DIR_NAME` | `xcodebuild` (macOS) / `out` (Linux) | Build output directory name. |
 | `DART_SEED_OUT` | `1` | Pre-seed `<out>/<config>` on new worktrees (`0` to disable by default). |
+| `DART_MIN_FREE_GB` | `30` | Skip seeding when less than this much disk space is free (`0` to always seed). |
 | `DART_VSCODE_WORKSPACE` | `<sdk-parent>/active.code-workspace` | Managed VS Code `.code-workspace` path. |
 | `DART_CODE_CMD` | `code` | Editor CLI binary used by `nw -c` (e.g. `code`, `cursor`). |
 
